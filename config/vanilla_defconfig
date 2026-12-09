@@ -67,6 +67,12 @@ CONFIG_CPU_FREQ_GOV_REFLEX=y
 # mt6789_balance (MODIFICATIONS §G) — boot boost, touch floor, screen-off cap as
 #   freq_qos requests. Tunables: /sys/module/mt6789_balance/parameters/
 CONFIG_MT6789_BALANCE=y
+# mt6789_gpu_ski (patches/45) — Samsung's /sys/kernel/gpu interface; this device's
+#   prebuilt ged.ko lacks ged_ski.c, so without it Scene / Franco Kernel Manager /
+#   DevCheck report the GPU as "not detected". Serves gpu_clock/gpu_busy/
+#   gpu_freq_table/gpu_max_clock/gpu_min_clock from mtk_gpu_hal.ko +
+#   mtk_gpufreq_wrapper_legacy.ko exports. Read-only nodes are 0444, limits 0644.
+CONFIG_MT6789_GPU_SKI=y
 # ADIOS I/O scheduler (§D2) — selectable per device; the DEFAULT stays mq-deadline
 #   (single-queue UFS, §F/§G: do not change the default the tester relies on).
 CONFIG_MQ_IOSCHED_ADIOS=y

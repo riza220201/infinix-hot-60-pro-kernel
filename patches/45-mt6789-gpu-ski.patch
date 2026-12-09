@@ -1,0 +1,424 @@
+From f574883cc1ec27497f1dffa31151f8d622f19281 Mon Sep 17 00:00:00 2001
+From: riza220201 <alhafiz.warior99@gmail.com>
+Date: Thu, 10 Dec 2026 05:28:19 +0700
+Subject: [PATCH] mt6789_gpu_ski: Samsung's /sys/kernel/gpu interface for the
+ HOT 60 Pro+
+
+This device's prebuilt ged.ko is built without ged_ski.c, so /sys/kernel/gpu
+never appears and Scene / Franco Kernel Manager / DevCheck report the GPU as
+'not detected' (the same symptom the itel RS4 5.10 had before rs4_gpu_ski).
+Serve Samsung's SKI files from the helpers mtk_gpu_hal.ko and
+mtk_gpufreq_wrapper_legacy.ko export; kCFI-safe on 6.12 (no .cfi_jt, verbatim
+6.12 declarations). KMI-inert: new self-contained built-in driver.
+
+Change-Id: I4d3df1f34292cfbc49a369d3d49e13cbe2335adb
+---
+ drivers/misc/Kconfig          |  17 ++
+ drivers/misc/Makefile         |   1 +
+ drivers/misc/mt6789_gpu_ski.c | 358 ++++++++++++++++++++++++++++++++++
+ 3 files changed, 376 insertions(+)
+ create mode 100644 drivers/misc/mt6789_gpu_ski.c
+
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+index b77218c5c..d408f08f1 100644
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -644,4 +644,21 @@ source "drivers/misc/uacce/Kconfig"
+ source "drivers/misc/pvpanic/Kconfig"
+ source "drivers/misc/mchp_pci1xxxx/Kconfig"
+ source "drivers/misc/keba/Kconfig"
++
++config MT6789_GPU_SKI
++	bool "Samsung /sys/kernel/gpu interface (SKI) for MT6789 GKI kernels"
++	depends on ARM64
++	help
++	  Samsung's MediaTek kernels create /sys/kernel/gpu from the GED module
++	  ("SKI", ged_ski.c). Scene, Franco Kernel Manager and DevCheck read it
++	  first when they set up GPU monitoring. This device's prebuilt ged.ko
++	  is built without SKI, so the directory never appears and those apps
++	  report the GPU as "not detected". This shim serves the same files, in
++	  Samsung's formats, from the helpers the device's own mtk_gpu_hal.ko
++	  and mtk_gpufreq_wrapper_legacy.ko export. The helpers are resolved on
++	  first use (the modules load after every initcall), so reads return
++	  -EAGAIN until the GPU stack is up.
++
++	  If unsure, say Y on MT6789 devices running a GKI 6.12 kernel; on
++	  devices whose ged.ko carries SKI this is redundant but harmless.
+ endmenu
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index a43fcbe55..f40070b32 100644
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -73,4 +73,5 @@ obj-$(CONFIG_NSM)		+= nsm.o
+ obj-$(CONFIG_MARVELL_CN10K_DPI)	+= mrvl_cn10k_dpi.o
+ obj-y				+= keba/
+ obj-$(CONFIG_UID_SYS_STATS)	+= uid_sys_stats.o
++obj-$(CONFIG_MT6789_GPU_SKI)	+= mt6789_gpu_ski.o
+ obj-$(CONFIG_PKVM_SMC_FILTER)  += pkvm-smc/
+diff --git a/drivers/misc/mt6789_gpu_ski.c b/drivers/misc/mt6789_gpu_ski.c
+new file mode 100644
+index 000000000..913874bb8
+--- /dev/null
++++ b/drivers/misc/mt6789_gpu_ski.c
+@@ -0,0 +1,358 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * mt6789_gpu_ski - Samsung's /sys/kernel/gpu interface on the Infinix HOT 60
++ * Pro+ (MT6789, android16-6.12).
++ *
++ * Samsung's MediaTek kernels create /sys/kernel/gpu from the GED module
++ * ("SKI", drivers/gpu/mediatek/ged/src/ged_ski.c in the 6.12 BSP). Scene,
++ * Franco Kernel Manager and DevCheck read it first when they set up GPU
++ * monitoring (gpu_clock, gpu_busy, gpu_freq_table, gpu_max_clock,
++ * gpu_min_clock). This device's ged.ko is a stock prebuilt module built
++ * WITHOUT SKI (no ged_ski strings in any of its GPU modules), so the
++ * directory never appears and every one of those apps reports the GPU as
++ * "not detected". This built-in shim provides the same files, in Samsung's
++ * formats, from the helpers the device's own modules export:
++ *
++ *   mtk_gpu_hal.ko               mtk_get_gpu_loading, mtk_get_gpu_loading_avg,
++ *                                mtk_get_gpu_ceiling_index,
++ *                                mtk_get_gpu_bottom_freq,
++ *                                mtk_custom_upbound_gpu_freq,
++ *                                mtk_custom_boost_gpu_freq
++ *   mtk_gpufreq_wrapper_legacy.ko  gpufreq_get_cur_freq, gpufreq_get_cur_volt,
++ *                                gpufreq_get_opp_num, gpufreq_get_freq_by_idx
++ *
++ * They are resolved on first use, because the modules load after every
++ * initcall -- NOT with symbol_get(): this kernel carries the upstream backport
++ * "module: Only allow GPL-only symbols via symbol_get", and MediaTek exports
++ * these with plain EXPORT_SYMBOL, so symbol_get() refuses every one of them.
++ * The lookup below resolves "module:symbol" through the module kallsyms and
++ * takes a reference on the owner (6.12 keeps module_mutex private, so the
++ * lookup and the reference share one preempt_disable section instead).
++ *
++ * CFI (6.12 = kCFI, LTO_NONE): unlike the RS4's 5.10 CFI there are no
++ * ".cfi_jt" canonical jump tables -- verified, zero in every GPU module of
++ * this device -- so the export-table value IS the address the owner's kCFI
++ * hash protects, and calling it through the declared prototype passes. The
++ * declarations below are MediaTek's 6.12 ones VERBATIM (mtk_gpu_utility.h,
++ * gpufreq_v2_legacy.h, including enum gpufreq_target): the indirect call
++ * checks the callee's kCFI type hash against the declared prototype's, so a
++ * drifted signature is a loud CFI panic at first read, never a silent wrong
++ * value. kCFI hashes are compiler-stable: all 788 module type-ids matched
++ * between the stock Clang 19 modules and our Clang 24 vmlinux.
++ *
++ * Differences from Samsung's SKI, both because this device's modules do not
++ * export the Samsung-side getters:
++ *   gpu_clock    powered-off is detected as cur_volt == 0 (GED keeps
++ *                g_curr_pwr_state private)
++ *   gpu_max_clock / gpu_min_clock: the custom limits written through this
++ *                interface are remembered here (no getter is exported)
++ *   gpu_tmu      omitted: __gpufreq_get_gpu_temp() is not exported here
++ *
++ * KMI: a new self-contained built-in driver; no struct or existing-symbol
++ * change.
++ */
++
++#define pr_fmt(fmt) "mt6789_gpu_ski: " fmt
++
++#include <linux/init.h>
++#include <linux/kallsyms.h>
++#include <linux/kernel.h>
++#include <linux/kobject.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/sysfs.h>
++
++/* ---- MediaTek 6.12 declarations, verbatim (see the CFI note) ------------- */
++
++enum gpufreq_target {
++	TARGET_DEFAULT = 0,
++	TARGET_GPU = 1,
++	TARGET_STACK,
++	TARGET_INVALID,
++};
++
++extern bool mtk_get_gpu_loading(unsigned int *pLoading);
++extern bool mtk_get_gpu_loading_avg(unsigned int *pLoading);
++extern bool mtk_custom_boost_gpu_freq(unsigned int ui32FreqLevel);
++extern bool mtk_custom_upbound_gpu_freq(unsigned int ui32FreqLevel);
++extern bool mtk_get_gpu_bottom_freq(unsigned long *pulFreq);
++extern bool mtk_get_gpu_ceiling_index(int *piIndex);
++extern unsigned int gpufreq_get_cur_freq(enum gpufreq_target target);
++extern unsigned int gpufreq_get_cur_volt(enum gpufreq_target target);
++extern int gpufreq_get_opp_num(enum gpufreq_target target);
++extern unsigned int gpufreq_get_freq_by_idx(enum gpufreq_target target, int oppidx);
++
++/* ---- lazily resolved module helpers -------------------------------------- */
++
++static DEFINE_MUTEX(ski_lock);
++static bool ski_resolved;
++
++static typeof(&mtk_get_gpu_loading)		p_get_loading;
++static typeof(&mtk_get_gpu_loading_avg)		p_get_loading_avg;
++static typeof(&mtk_custom_boost_gpu_freq)	p_custom_boost;
++static typeof(&mtk_custom_upbound_gpu_freq)	p_custom_upbound;
++static typeof(&mtk_get_gpu_bottom_freq)		p_get_bottom;
++static typeof(&mtk_get_gpu_ceiling_index)	p_get_ceiling;
++static typeof(&gpufreq_get_cur_freq)		p_cur_freq;
++static typeof(&gpufreq_get_cur_volt)		p_cur_volt;
++static typeof(&gpufreq_get_opp_num)		p_opp_num;
++static typeof(&gpufreq_get_freq_by_idx)		p_freq_by_idx;
++
++/* Limits set through gpu_max_clock / gpu_min_clock (0 = none). */
++static unsigned int custom_max_khz;
++static unsigned int custom_min_khz;
++
++#define HAL		"mtk_gpu_hal"
++#define GPUFREQ		"mtk_gpufreq_wrapper_legacy"
++
++/*
++ * A callable address for @name in module @modname, with a reference held on
++ * that module; NULL if it is not loaded (yet).
++ *
++ * 6.12 keeps module_mutex private to kernel/module/, so the RS4's
++ * find_module() under module_mutex does not exist here. The equivalent
++ * atomic window: module_kallsyms_lookup_name() resolves "mod:sym" under its
++ * own preempt_disable, and the whole lookup+reference below runs inside one
++ * preempt_disable section (the lookup's internal enable cannot re-enable
++ * inside ours), so the module cannot be freed between the address and the
++ * reference. try_module_get() refuses a module that is being removed.
++ */
++static void *ski_module_symbol(const char *modname, const char *name)
++{
++	char full[MODULE_NAME_LEN + KSYM_NAME_LEN];
++	struct module *mod;
++	unsigned long addr;
++	void *call = NULL;
++
++	snprintf(full, sizeof(full), "%s:%s", modname, name);
++
++	preempt_disable();
++	addr = module_kallsyms_lookup_name(full);
++	if (addr) {
++		mod = __module_address(addr);
++		if (mod && try_module_get(mod))
++			call = (void *)addr;
++	}
++	preempt_enable();
++	return call;
++}
++
++#define RESOLVE(p, owner, sym) \
++	do { if (!(p)) (p) = (typeof(p))ski_module_symbol(owner, #sym); } while (0)
++
++/* Returns true once every helper is available. Modules never unload here. */
++static bool ski_resolve(void)
++{
++	if (READ_ONCE(ski_resolved))
++		return true;
++
++	mutex_lock(&ski_lock);
++	RESOLVE(p_get_loading, HAL, mtk_get_gpu_loading);
++	RESOLVE(p_get_loading_avg, HAL, mtk_get_gpu_loading_avg);
++	RESOLVE(p_custom_boost, HAL, mtk_custom_boost_gpu_freq);
++	RESOLVE(p_custom_upbound, HAL, mtk_custom_upbound_gpu_freq);
++	RESOLVE(p_get_bottom, HAL, mtk_get_gpu_bottom_freq);
++	RESOLVE(p_get_ceiling, HAL, mtk_get_gpu_ceiling_index);
++	RESOLVE(p_cur_freq, GPUFREQ, gpufreq_get_cur_freq);
++	RESOLVE(p_cur_volt, GPUFREQ, gpufreq_get_cur_volt);
++	RESOLVE(p_opp_num, GPUFREQ, gpufreq_get_opp_num);
++	RESOLVE(p_freq_by_idx, GPUFREQ, gpufreq_get_freq_by_idx);
++	if (p_get_loading && p_get_loading_avg && p_custom_boost &&
++	    p_custom_upbound && p_get_bottom && p_get_ceiling && p_cur_freq &&
++	    p_cur_volt && p_opp_num && p_freq_by_idx) {
++		WRITE_ONCE(ski_resolved, true);
++		pr_info("GED/gpufreq helpers resolved, %d OPPs\n",
++			p_opp_num(TARGET_DEFAULT));
++	}
++	mutex_unlock(&ski_lock);
++
++	return READ_ONCE(ski_resolved);
++}
++
++/* OPP index of an exact table frequency, or -1. */
++static int ski_freq_to_idx(unsigned int khz)
++{
++	int n = p_opp_num(TARGET_DEFAULT), i;
++
++	for (i = 0; i < n; i++)
++		if (p_freq_by_idx(TARGET_DEFAULT, i) == khz)
++			return i;
++	return -1;
++}
++
++/* ---- attributes, Samsung SKI formats -------------------------------------- */
++
++static ssize_t gpu_available_governor_show(struct kobject *kobj,
++					   struct kobj_attribute *attr, char *buf)
++{
++	return scnprintf(buf, PAGE_SIZE, "Default\n");
++}
++
++static ssize_t gpu_governor_show(struct kobject *kobj,
++				 struct kobj_attribute *attr, char *buf)
++{
++	return scnprintf(buf, PAGE_SIZE, "Default\n");
++}
++
++static ssize_t gpu_model_show(struct kobject *kobj,
++			      struct kobj_attribute *attr, char *buf)
++{
++	return scnprintf(buf, PAGE_SIZE, "Mali-G57 MC2\n");
++}
++
++static ssize_t gpu_busy_show(struct kobject *kobj,
++			     struct kobj_attribute *attr, char *buf)
++{
++	unsigned int loading = 0;
++
++	if (!ski_resolve())
++		return -EAGAIN;
++	p_get_loading_avg(&loading);
++	return scnprintf(buf, PAGE_SIZE, "%u %%\n", loading);
++}
++
++static ssize_t gpu_busy_orig_show(struct kobject *kobj,
++				  struct kobj_attribute *attr, char *buf)
++{
++	unsigned int loading = 0;
++
++	if (!ski_resolve())
++		return -EAGAIN;
++	p_get_loading(&loading);
++	return scnprintf(buf, PAGE_SIZE, "%u %%\n", loading);
++}
++
++static ssize_t gpu_clock_show(struct kobject *kobj,
++			      struct kobj_attribute *attr, char *buf)
++{
++	unsigned int khz;
++
++	if (!ski_resolve())
++		return -EAGAIN;
++	/* Samsung reports 0 while the GPU is powered off (no voltage). */
++	khz = p_cur_volt(TARGET_DEFAULT) ? p_cur_freq(TARGET_DEFAULT) : 0;
++	return scnprintf(buf, PAGE_SIZE, "%u\n", khz);
++}
++
++static ssize_t gpu_freq_table_show(struct kobject *kobj,
++				   struct kobj_attribute *attr, char *buf)
++{
++	ssize_t len = 0;
++	int n, i;
++
++	if (!ski_resolve())
++		return -EAGAIN;
++	n = p_opp_num(TARGET_DEFAULT);
++	for (i = 0; i < n; i++)
++		len += scnprintf(buf + len, PAGE_SIZE - len, "%u ",
++				 p_freq_by_idx(TARGET_DEFAULT, i));
++	len += scnprintf(buf + len, PAGE_SIZE - len, "\n");
++	return len;
++}
++
++static ssize_t gpu_max_clock_show(struct kobject *kobj,
++				  struct kobj_attribute *attr, char *buf)
++{
++	unsigned int khz;
++	int idx = 0;
++
++	if (!ski_resolve())
++		return -EAGAIN;
++	p_get_ceiling(&idx);
++	khz = p_freq_by_idx(TARGET_DEFAULT, idx);
++	if (custom_max_khz && custom_max_khz < khz)
++		khz = custom_max_khz;
++	return scnprintf(buf, PAGE_SIZE, "%u\n", khz);
++}
++
++static ssize_t gpu_max_clock_store(struct kobject *kobj,
++				   struct kobj_attribute *attr,
++				   const char *buf, size_t count)
++{
++	unsigned int khz;
++	int idx;
++
++	if (kstrtouint(buf, 0, &khz) || !khz)
++		return -EINVAL;
++	if (!ski_resolve())
++		return -EAGAIN;
++	idx = ski_freq_to_idx(khz);
++	if (idx < 0)
++		return -EINVAL;
++	p_custom_upbound(idx);
++	custom_max_khz = idx ? khz : 0;	/* OPP 0 is the top: no limit */
++	return count;
++}
++
++static ssize_t gpu_min_clock_show(struct kobject *kobj,
++				  struct kobj_attribute *attr, char *buf)
++{
++	unsigned long khz = 0;
++
++	if (!ski_resolve())
++		return -EAGAIN;
++	p_get_bottom(&khz);
++	if (custom_min_khz > khz)
++		khz = custom_min_khz;
++	return scnprintf(buf, PAGE_SIZE, "%lu\n", khz);
++}
++
++static ssize_t gpu_min_clock_store(struct kobject *kobj,
++				   struct kobj_attribute *attr,
++				   const char *buf, size_t count)
++{
++	unsigned int khz;
++	int idx, n;
++
++	if (kstrtouint(buf, 0, &khz) || !khz)
++		return -EINVAL;
++	if (!ski_resolve())
++		return -EAGAIN;
++	idx = ski_freq_to_idx(khz);
++	if (idx < 0)
++		return -EINVAL;
++	p_custom_boost(idx);
++	n = p_opp_num(TARGET_DEFAULT);
++	custom_min_khz = (idx == n - 1) ? 0 : khz;	/* last OPP is the floor */
++	return count;
++}
++
++static struct kobj_attribute gpu_attrs[] = {
++	__ATTR_RO(gpu_available_governor),
++	__ATTR_RO(gpu_busy),
++	__ATTR_RO(gpu_busy_orig),
++	__ATTR_RO(gpu_clock),
++	__ATTR_RO(gpu_freq_table),
++	__ATTR_RO(gpu_governor),
++	__ATTR(gpu_max_clock, 0644, gpu_max_clock_show, gpu_max_clock_store),
++	__ATTR(gpu_min_clock, 0644, gpu_min_clock_show, gpu_min_clock_store),
++	__ATTR_RO(gpu_model),
++};
++
++static struct attribute *gpu_attr_ptrs[ARRAY_SIZE(gpu_attrs) + 1];
++
++static const struct attribute_group gpu_attr_group = {
++	.attrs = gpu_attr_ptrs,
++};
++
++static struct kobject *ski_kobj;
++
++int __init mt6789_gpu_ski_init(void)
++{
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(gpu_attrs); i++)
++		gpu_attr_ptrs[i] = &gpu_attrs[i].attr;
++
++	ski_kobj = kobject_create_and_add("gpu", kernel_kobj);
++	if (!ski_kobj)
++		return -ENOMEM;
++	ret = sysfs_create_group(ski_kobj, &gpu_attr_group);
++	if (ret) {
++		pr_err("sysfs group creation failed %d\n", ret);
++		kobject_put(ski_kobj);
++		ski_kobj = NULL;
++	}
++	return ret;
++}
++late_initcall(mt6789_gpu_ski_init);
+-- 
+2.47.3
+

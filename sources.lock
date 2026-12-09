@@ -17,8 +17,14 @@ KERNEL_MANIFEST_REF="cd0692ac8a092d3fc2f6b58fab6b3d5d9a2f8cd8"
 # difference is the KMI GENERATION, not the configuration.
 # 🔑 GKI's ABI promise holds WITHIN a generation. A generation bump is Google
 #    explicitly allowing a break, and this device is on generation 5.
-KERNEL_COMMON_REF="1ad7be92b3ed2e7d9c39f9b6d96bb91f1220c76d"
+KERNEL_COMMON_REF="e98290e693bd031e11311d065ece74d72455c1df"
 KERNEL_COMMON_VERSION="6.12.38"   # android16-6.12-2025-09, KMI_GENERATION=5
+# v6 (2026-12-10): bumped from 1ad7be92b to the branch tip — 48 commits
+# (36 UPSTREAM / 6 BACKPORT / 5 ANDROID / 1 FROMGIT: Bluetooth, NFC,
+# netfilter, tracing, fs/exec, hid, usb gadget fixes). The branch is
+# KMI-frozen, so the CRCs must hold; the gate verifies in one build. The
+# full patch series applies strictly on this tree (re-verified 2026-12-10,
+# .build/port/common v6-port).
 KLEAF_BUILD_REF="fb7c474390f227c63b657ef2d8b395cf860b04ea"            # kernel/build (kleaf)
 
 # The device ships android16-**5** (KMI generation 5); the pin above is on that
@@ -31,11 +37,18 @@ CLANG_VERSION="neutron-clang-06092026 (clang 24.0.0git, llvm f42c87ba)"
 CLANG_PREBUILT_REF="r536225"
 RUSTC_VERSION="1.82.0.p2"
 
-# ── ksunext variant: KernelSU-Next v3.4.2 "Wild" (pershoot dev-susfs) + SusFS v2.3.0 ──
+# ── ksunext variant: KernelSU-Next v3.4.2 "Wild" (pershoot dev-susfs) + SusFS v2.4.0 ──
 # Method ported from itel-rs4-kernel (which mirrors WildKernels/GKI_KernelSU_SUSFS):
 # SusFS is IN-DRIVER on pershoot's dev-susfs, so there is NO 10_enable_susfs_for_ksu
 # patch. That patch is for stock KernelSU; measured against this tree it fails 20 hunks
 # on KSU-Next v3.4.0 and 36 on v3.3.0 — the pairing, not the patch, was the problem.
+#
+# v6 (2026-12-10, operator's call): bumped both halves to the current tips —
+# 980cce07 = upstream dev b810f4c6 + 14 Wild commits (the same content the RS4
+# 6.12.121 kernel runs as 4e1a50a6, rebased; version 33760, uapi 6, tag
+# v3.4.2-405-gb810f4c6e). Manager: the CI build of b810f4c6+ (33760); the
+# archived 33751 CI manager (86be765e, same uapi 6) also binds it — measured on
+# the RS4 6.12 kernel. This breaks manager parity with the RS4 5.10 (33553).
 #
 # 86cf3441 = upstream KernelSU-Next dev cefb048b (v3.4.2 + 97, 10-31) + 14 Wild commits
 # (incl. "susfs (v2.3.0): Introduce SuSFS" 10-31, "selinux_hide: Even out attr/current
@@ -47,9 +60,9 @@ RUSTC_VERSION="1.82.0.p2"
 # vs 86cf3441: 12/14 Wild commits identical; 8f0c42e8 (SuSFS) adopts SusFS 2557ea2
 # (KSU_SUSFS_PRIORITY_UID_FILTER) + confines #3964 gen tracking to non-susfs; a809f3c2
 # (throne_tracker) rebased context only. Requires SusFS >= 2557ea2 -> SUSFS_REF bumped too.
-WILDKSU_REF="bea056e5637d15ddd6b0dc2013e8f2a7d98a9270"      # pershoot/KernelSU-Next dev-susfs (hot60pro-pin-20261102)
-WILDKSU_VERBASE="a6c81fa4a8b7341d0bc5c3e4507531459df871ae"                                    # version anchor = merge-base with upstream dev (v3.4.2-100-ga6c81fa4)
-WILDKSU_VER_EXPECT="33455"                                   # 30000 + rev-count(VERBASE); apply script DIES on drift
+WILDKSU_REF="980cce072b9f62406de0779b30b9632e8e0fcd25"      # pershoot/KernelSU-Next dev-susfs (hot60pro-pin-20261210)
+WILDKSU_VERBASE="b810f4c6e78bbde8fba7a5f5d2d9c609634092ab"                                    # version anchor = merge-base with upstream dev (v3.4.2-405-gb810f4c6e)
+WILDKSU_VER_EXPECT="33760"                                   # 30000 + rev-count(VERBASE); apply script DIES on drift
 # 🔑 UAPI 6 (unchanged since v3): no KernelSU-Next release carries it (newest is still v3.4.2,
 #    uapi 5). v5: pair with the KernelSU-Next CI manager of a6c81fa4: Actions run 41396285368
 #    ("Build Manager CI", success, artifacts `manager` / `manager-spoofed`, expire 2027-01-31).
@@ -58,7 +71,7 @@ WILDKSU_VER_EXPECT="33455"                                   # 30000 + rev-count
 # SusFS kernel side bumped to f0939fc (2026-11-01): pershoot's 86cf3441 ("kernel: selinux_hide:
 #    Even out attr/current timing") calls susfs_add_sus_type / susfs_add_sus_avd_allowed_by_type
 #    introduced in simonpunk's 15890c6 + a8af3db + f0939fc.
-SUSFS_REF="4f97ca95b574d9bca47d35f8883eafe2f145d3dc"        # simonpunk gki-android16-6.12 68f62fa + 2 pershoot picks, rebased onto 1ad7be92b (hot60pro-susfs-20261102)
+SUSFS_REF="6c41e332ee86969fda4a094b2be3b98563a50fec"        # simonpunk gki-android16-6.12 tip 13815a7 (v2.4.0 + symbol_hide fixes + sucompat cred-leak fix) + 3 pershoot picks, 50_ rebased onto e98290e6 + series (hot60pro-susfs-20261210)
 
 # ── Source modifications — VENDORED in patches/ ───────────────────────────────
 # The ported patches themselves are the pin: each is generated against
