@@ -1,4 +1,4 @@
-From f574883cc1ec27497f1dffa31151f8d622f19281 Mon Sep 17 00:00:00 2001
+From 5d36cb4ea9e45d117fc7adbcba19d803604320a8 Mon Sep 17 00:00:00 2001
 From: riza220201 <alhafiz.warior99@gmail.com>
 Date: Thu, 10 Dec 2026 05:28:19 +0700
 Subject: [PATCH] mt6789_gpu_ski: Samsung's /sys/kernel/gpu interface for the
@@ -15,8 +15,8 @@ Change-Id: I4d3df1f34292cfbc49a369d3d49e13cbe2335adb
 ---
  drivers/misc/Kconfig          |  17 ++
  drivers/misc/Makefile         |   1 +
- drivers/misc/mt6789_gpu_ski.c | 358 ++++++++++++++++++++++++++++++++++
- 3 files changed, 376 insertions(+)
+ drivers/misc/mt6789_gpu_ski.c | 406 ++++++++++++++++++++++++++++++++++
+ 3 files changed, 424 insertions(+)
  create mode 100644 drivers/misc/mt6789_gpu_ski.c
 
 diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
@@ -57,10 +57,10 @@ index a43fcbe55..f40070b32 100644
  obj-$(CONFIG_PKVM_SMC_FILTER)  += pkvm-smc/
 diff --git a/drivers/misc/mt6789_gpu_ski.c b/drivers/misc/mt6789_gpu_ski.c
 new file mode 100644
-index 000000000..913874bb8
+index 000000000..191cacb30
 --- /dev/null
 +++ b/drivers/misc/mt6789_gpu_ski.c
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,406 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * mt6789_gpu_ski - Samsung's /sys/kernel/gpu interface on the Infinix HOT 60
@@ -88,9 +88,13 @@ index 000000000..913874bb8
 + * initcall -- NOT with symbol_get(): this kernel carries the upstream backport
 + * "module: Only allow GPL-only symbols via symbol_get", and MediaTek exports
 + * these with plain EXPORT_SYMBOL, so symbol_get() refuses every one of them.
-+ * The lookup below resolves "module:symbol" through the module kallsyms and
-+ * takes a reference on the owner (6.12 keeps module_mutex private, so the
-+ * lookup and the reference share one preempt_disable section instead).
++ * The lookup below is the module loader's own resolution walk inlined: the
++ * module list under preempt_disable, then the owner's export table
++ * mod->syms[] -- the same table this device's ged.ko load resolved these very
++ * helpers from (modules.dep: ged.ko -> mtk_gpu_hal.ko +
++ * mtk_gpufreq_wrapper_legacy.ko). The walk and the reference share one
++ * preempt_disable section, so the module cannot be freed between the address
++ * and the reference; try_module_get() refuses a module that is being removed.
 + *
 + * CFI (6.12 = kCFI, LTO_NONE): unlike the RS4's 5.10 CFI there are no
 + * ".cfi_jt" canonical jump tables -- verified, zero in every GPU module of
@@ -118,11 +122,11 @@ index 000000000..913874bb8
 +#define pr_fmt(fmt) "mt6789_gpu_ski: " fmt
 +
 +#include <linux/init.h>
-+#include <linux/kallsyms.h>
 +#include <linux/kernel.h>
 +#include <linux/kobject.h>
 +#include <linux/module.h>
 +#include <linux/mutex.h>
++#include <linux/rculist.h>
 +#include <linux/sysfs.h>
 +
 +/* ---- MediaTek 6.12 declarations, verbatim (see the CFI note) ------------- */
@@ -147,6 +151,27 @@ index 000000000..913874bb8
 +
 +/* ---- lazily resolved module helpers -------------------------------------- */
 +
++/* 6.12 keeps struct kernel_symbol in kernel/module/internal.h, which is
++ * private to kernel/module/. This is the definition the module loader builds
++ * every export table with (include/linux/export-internal.h's __KSYMTAB lays
++ * out exactly these three fields); the loader relocates value_offset against
++ * the entry's own address at module load. */
++struct ski_kernel_symbol {
++#ifdef CONFIG_HAVE_ARCH_PREL32_RELOCATIONS
++	int value_offset;
++	int name_offset;
++	int namespace_offset;
++#else
++	unsigned long value;
++	const char *name;
++	const char *namespace;
++#endif
++};
++
++/* The module list: declared in kernel/module/internal.h on 6.12 (private),
++ * defined as a global in kernel/module/main.c. */
++extern struct list_head modules;
++
 +static DEFINE_MUTEX(ski_lock);
 +static bool ski_resolved;
 +
@@ -169,32 +194,55 @@ index 000000000..913874bb8
 +#define GPUFREQ		"mtk_gpufreq_wrapper_legacy"
 +
 +/*
-+ * A callable address for @name in module @modname, with a reference held on
-+ * that module; NULL if it is not loaded (yet).
++ * A callable address for @name exported by module @modname, with a reference
++ * held on that module; NULL if it is not loaded (yet).
 + *
-+ * 6.12 keeps module_mutex private to kernel/module/, so the RS4's
-+ * find_module() under module_mutex does not exist here. The equivalent
-+ * atomic window: module_kallsyms_lookup_name() resolves "mod:sym" under its
-+ * own preempt_disable, and the whole lookup+reference below runs inside one
-+ * preempt_disable section (the lookup's internal enable cannot re-enable
-+ * inside ours), so the module cannot be freed between the address and the
-+ * reference. try_module_get() refuses a module that is being removed.
++ * 6.12 walls, and why this walks the export table: module_mutex is private
++ * to kernel/module/ (the RS4's find_module() under it does not compile
++ * here), symbol_get() refuses non-GPLONLY exports while MediaTek exports
++ * these with plain EXPORT_SYMBOL, and the module-kallsyms route never
++ * resolved on this device (v6.0: the nodes existed, every helper read
++ * returned -EAGAIN, and the kernel's own "GED/gpufreq helpers resolved"
++ * line never appeared). What is PROVEN on this device is the export table
++ * itself: ged.ko's load resolved these very helpers from it (modules.dep:
++ * ged.ko -> mtk_gpu_hal.ko + mtk_gpufreq_wrapper_legacy.ko). So this is the
++ * loader's resolution walk inlined, under one preempt_disable section: the
++ * module cannot be freed between the address and the reference, and
++ * try_module_get() refuses a module that is being removed.
 + */
 +static void *ski_module_symbol(const char *modname, const char *name)
 +{
-+	char full[MODULE_NAME_LEN + KSYM_NAME_LEN];
 +	struct module *mod;
-+	unsigned long addr;
 +	void *call = NULL;
 +
-+	snprintf(full, sizeof(full), "%s:%s", modname, name);
-+
 +	preempt_disable();
-+	addr = module_kallsyms_lookup_name(full);
-+	if (addr) {
-+		mod = __module_address(addr);
-+		if (mod && try_module_get(mod))
-+			call = (void *)addr;
++	list_for_each_entry_rcu(mod, &modules, list) {
++		const struct ski_kernel_symbol *ks =
++			(const struct ski_kernel_symbol *)mod->syms;
++		unsigned int i;
++
++		if (strcmp(mod->name, modname) != 0)
++			continue;
++		for (i = 0; i < mod->num_syms; i++, ks++) {
++			const char *ks_name;
++
++#ifdef CONFIG_HAVE_ARCH_PREL32_RELOCATIONS
++			ks_name = (const char *)offset_to_ptr(&ks->name_offset);
++#else
++			ks_name = ks->name;
++#endif
++			if (strcmp(ks_name, name) != 0)
++				continue;
++#ifdef CONFIG_HAVE_ARCH_PREL32_RELOCATIONS
++			call = (void *)offset_to_ptr(&ks->value_offset);
++#else
++			call = (void *)ks->value;
++#endif
++			if (!try_module_get(mod))
++				call = NULL;
++			break;
++		}
++		break;
 +	}
 +	preempt_enable();
 +	return call;
