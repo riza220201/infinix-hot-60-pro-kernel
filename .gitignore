@@ -30,3 +30,4 @@ recreate-releases.sh
 # python caches
 __pycache__/
 *.pyc
+photo_*.jpg
